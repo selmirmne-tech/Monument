@@ -113,6 +113,9 @@ export const completeOrdersRestoran = () =>
 export const completeOrderRef = (userId, orderId) =>
   child(child(completeOrdersRestoran(), userId), orderId);
 
+export const completeOrderFieldPath = (userId, orderId, field) =>
+  `${N.COMPLETE_ORDERS_RESTORAN}/${userId}/${orderId}/${field}`;
+
 // Deleted orders (archived without affecting totals or notifications)
 export const deletedOrdersRestoran = () =>
   child(rootRestoran(), N.DELETED_ORDERS_NODE);

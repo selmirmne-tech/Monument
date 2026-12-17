@@ -3,7 +3,7 @@
 //ROOT_RESTORAN PROMENI
 //DATUM APK I TO JE TO
 //AUTOLOGIN U RAR FAJLU! 
-export const ROOT_RESTORAN = "KonobaOrada";
+export const ROOT_RESTORAN = "Monument";
 export const APP_SETTINGS = "AppSettings";
 export const CURRENCY = "currency";
 export const KITCHEN_ORDERS_TOGETHER = "kitchenOrdersTogether";
@@ -31,6 +31,10 @@ export const USERS_RESTORAN = "UsersRestoran";
 export const ARTIKLI = "Artikli";
 export const FORMA = "Forma";
 export const COMPLETE_ORDERS_RESTORAN = "CompleteOrdersRestoran";
+export const STORNO_ZATRAZENO = "stornoZatrazeno";
+export const STORNO_RAZLOG_ZAHTJEVA = "razlogZahtjevaStorniranja";
+export const STORNO_ZATRAZENO_OD = "stornoZatrazenoOd";
+export const STORNO_VRIJEME_ZAHTJEVA = "vrijemeZahtjevaStorniranja";
 export const DELETED_ORDERS_NODE = "ObrisaneNarudzbe";
 export const TOTAL_PRICE_RESTORAN = "TotalPriceRestoran";
 export const TOTAL_RESTORAN = "TotalRestoran";

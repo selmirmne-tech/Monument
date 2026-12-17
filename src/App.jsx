@@ -25,6 +25,7 @@ import { APP_VERSION } from "./config/appVersion";
 import { CurrencyProvider } from "./contexts/CurrencyContext";
 import {
   isNewOrderTitle,
+  isStornoRequestTitle,
   markOrderNotifiedFromFcm,
   playNewOrderSound,
   showSingleWebNotification,
@@ -96,6 +97,23 @@ function DashboardBackGuard() {
       window.removeEventListener("popstate", handlePopState);
     };
   }, []);
+
+  return null;
+}
+
+function AppNavigateListener() {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const handleNavigate = (event) => {
+      const targetUrl = event?.detail?.url;
+      if (targetUrl) {
+        navigate(targetUrl);
+      }
+    };
+    window.addEventListener("app-navigate-url", handleNavigate);
+    return () => window.removeEventListener("app-navigate-url", handleNavigate);
+  }, [navigate]);
 
   return null;
 }
@@ -331,6 +349,24 @@ useEffect(() => {
           return;
         }
 
+        const isStornoRequest = type === "storno_request" || isStornoRequestTitle(title);
+        if (isStornoRequest) {
+          const role = user?.titula || user?.role || "";
+          if (role !== "Administrator") return;
+          const waiterId = String(payload?.data?.userId || "").trim();
+          const params = new URLSearchParams();
+          if (waiterId) params.set("waiter", waiterId);
+          if (orderId) params.set("orderId", orderId);
+          if (!waiterId && !orderId) params.set("stornoRequest", "1");
+          void showSingleWebNotification({
+            title,
+            body: body || "Zatraženo storniranje računa.",
+            url: `/konobari?${params.toString()}`,
+            tag: "storno-request",
+          });
+          return;
+        }
+
         void showSingleWebNotification({
           title,
           body: body || "Vaša narudžba je spremna!",
@@ -348,6 +384,7 @@ useEffect(() => {
   return (
     <BrowserRouter>
       <DashboardBackGuard />
+      <AppNavigateListener />
       <div inert={connectionUnavailable}>
       <CurrencyProvider enabled={Boolean(verifiedUser)}>
       {verifiedUser && versionBlockReason ? (

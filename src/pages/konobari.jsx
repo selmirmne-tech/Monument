@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { isFirstShift } from "../utils/smjenaManager";
 import { useCurrency } from "../contexts/CurrencyContext";
@@ -61,8 +61,14 @@ export default function Konobari() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const waiterIdParam = searchParams.get("waiter");
+  const targetOrderIdParam = searchParams.get("orderId");
+  const stornoRequestParam = searchParams.get("stornoRequest");
   const [waiterReceipts, setWaiterReceipts] = useState([]);
   const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const receiptCardRefs = useRef(new Map());
+  const autoScrolledKeyRef = useRef("");
+  const [highlightedOrderId, setHighlightedOrderId] = useState("");
+  const [rejectingOrderId, setRejectingOrderId] = useState("");
 
   // Storno dialog & persistent progress
   const [stornoTarget, setStornoTarget] = useState(null); // receipt item for dialog
@@ -148,18 +154,27 @@ export default function Konobari() {
 
   // ── Earnings summary (excludes stornated) ─────────────────
   const earnings = useMemo(() => {
-    // Map: userId → { name, total }
+    // Map: userId → { name, total, pendingStornoCount }
     const totals = new Map();
     Object.entries(completedOrders).forEach(([userId, orders]) => {
       Object.values(orders || {}).forEach((order) => {
         const name = String(order?.orderPersonName || "Nepoznat korisnik").trim();
-        const prev = totals.get(userId) || { name, total: 0 };
-        totals.set(userId, { name, total: prev.total + (order?.obrisano === true ? 0 : parsePrice(order?.totalPrice)) });
+        const prev = totals.get(userId) || { name, total: 0, pendingStornoCount: 0 };
+        const isPending = order?.obrisano !== true && order?.[N.STORNO_ZATRAZENO] === true;
+        totals.set(userId, {
+          name,
+          total: prev.total + (order?.obrisano === true ? 0 : parsePrice(order?.totalPrice)),
+          pendingStornoCount: prev.pendingStornoCount + (isPending ? 1 : 0),
+        });
       });
     });
     return [...totals.entries()]
-      .map(([userId, { name, total }]) => ({ userId, name, total }))
-      .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "sr"));
+      .map(([userId, { name, total, pendingStornoCount }]) => ({ userId, name, total, pendingStornoCount }))
+      .sort((a, b) =>
+        Number(b.pendingStornoCount > 0) - Number(a.pendingStornoCount > 0)
+        || b.total - a.total
+        || a.name.localeCompare(b.name, "sr")
+      );
   }, [completedOrders]);
 
   const total = earnings.reduce((sum, w) => sum + w.total, 0);
@@ -214,6 +229,66 @@ export default function Konobari() {
     setWaiterReceipts(list);
   }, [completedOrders, selectedWaiter]);
 
+  // If opened from FCM notification with orderId or stornoRequest without waiter param, locate the waiter
+  useEffect(() => {
+    if (loading || waiterIdParam || (!targetOrderIdParam && !stornoRequestParam)) return;
+    let resolvedWaiterId = "";
+    let resolvedOrderId = "";
+
+    if (targetOrderIdParam) {
+      for (const [uid, orders] of Object.entries(completedOrders)) {
+        if (orders && orders[targetOrderIdParam]) {
+          resolvedWaiterId = uid;
+          resolvedOrderId = targetOrderIdParam;
+          break;
+        }
+      }
+    }
+
+    if (!resolvedWaiterId) {
+      let newestTs = -1;
+      for (const [uid, orders] of Object.entries(completedOrders)) {
+        for (const [oid, order] of Object.entries(orders || {})) {
+          if (order?.obrisano !== true && order?.[N.STORNO_ZATRAZENO] === true) {
+            const ts = parseStatusDate(order.status)?.getTime() || 0;
+            if (ts >= newestTs) {
+              newestTs = ts;
+              resolvedWaiterId = uid;
+              resolvedOrderId = oid;
+            }
+          }
+        }
+      }
+    }
+
+    if (resolvedWaiterId) {
+      const nextParams = { waiter: resolvedWaiterId };
+      if (resolvedOrderId) nextParams.orderId = resolvedOrderId;
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [loading, waiterIdParam, targetOrderIdParam, stornoRequestParam, completedOrders, setSearchParams]);
+
+  // Auto-scroll to the requested receipt card when navigated from a storno-request notification
+  useEffect(() => {
+    if (!selectedWaiter || waiterReceipts.length === 0) return;
+    const desiredId = targetOrderIdParam
+      || (stornoRequestParam
+        ? waiterReceipts.find((o) => o.obrisano !== true && o[N.STORNO_ZATRAZENO] === true)?.orderId
+        : "");
+    if (!desiredId) return;
+    const key = `${selectedWaiter.userId}:${desiredId}`;
+    if (autoScrolledKeyRef.current === key) return;
+    const el = receiptCardRefs.current.get(desiredId);
+    if (!el) return;
+    autoScrolledKeyRef.current = key;
+    window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    setHighlightedOrderId(desiredId);
+    const timer = window.setTimeout(() => setHighlightedOrderId(""), 4000);
+    return () => window.clearTimeout(timer);
+  }, [selectedWaiter, waiterReceipts, targetOrderIdParam, stornoRequestParam]);
+
   // ── Storniranje ───────────────────────────────────────────
   const executeStornoTask = async (item, userId, razlog, adminName, returnStock = false) => {
     setStornoWorking(true);
@@ -227,7 +302,6 @@ export default function Konobari() {
     const vrijemeStr = `${String(now.getDate()).padStart(2,"0")}-${String(now.getMonth()+1).padStart(2,"0")}-${now.getFullYear()} ${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}:${String(now.getSeconds()).padStart(2,"0")}`;
 
     const statusDate = parseStatusDate(item.status);
-    const isPrva = isFirstShift(statusDate || now);
 
     const d = statusDate || now;
     const yyyy = d.getFullYear();
@@ -306,6 +380,15 @@ export default function Konobari() {
         localStorage.removeItem("pending_storno_web");
         throw new Error("Ovaj račun je već storniran.");
       }
+      // Smjena se čita sa izdatog računa kako kasnija promjena podešavanja
+      // smjena ne bi preusmjerila storno. Vremenski fallback čuva podršku
+      // za stare račune koji nemaju sačuvano polje smjena.
+      const savedShift = String(freshReceipt.child("smjena").val() ?? "").trim().toUpperCase();
+      const isPrva = savedShift === "I"
+        ? true
+        : savedShift === "II"
+          ? false
+          : isFirstShift(statusDate || now);
       const price = parsePrice(freshReceipt.val().totalPrice);
       const stockReturnQuantities = new Map();
       if (returnStock) {
@@ -360,6 +443,9 @@ export default function Konobari() {
         [`${N.COMPLETE_ORDERS_RESTORAN}/${userId}/${orderId}/vrijemeStorniranja`]: vrijemeStr,
         [`${N.COMPLETE_ORDERS_RESTORAN}/${userId}/${orderId}/stornirao`]: adminName,
         [`${N.COMPLETE_ORDERS_RESTORAN}/${userId}/${orderId}/${N.RECEIPT_STOCK_RETURNED}`]: returnStock,
+        [`${N.COMPLETE_ORDERS_RESTORAN}/${userId}/${orderId}/${N.STORNO_ZATRAZENO}`]: null,
+        [`${N.COMPLETE_ORDERS_RESTORAN}/${userId}/${orderId}/${N.STORNO_ZATRAZENO_OD}`]: null,
+        [`${N.COMPLETE_ORDERS_RESTORAN}/${userId}/${orderId}/${N.STORNO_VRIJEME_ZAHTJEVA}`]: null,
       };
       if (returnStock) {
         stockSnapshots.forEach(([menuItemId, itemSnapshot]) => {
@@ -443,6 +529,25 @@ export default function Konobari() {
     }
   };
 
+  const handleRejectStornoRequest = async (order) => {
+    const userId = selectedWaiter?.userId;
+    if (!userId || !order?.orderId || rejectingOrderId) return;
+    setRejectingOrderId(order.orderId);
+    try {
+      await update(completeOrderRef(userId, order.orderId), {
+        [N.STORNO_ZATRAZENO]: null,
+        [N.STORNO_RAZLOG_ZAHTJEVA]: null,
+        [N.STORNO_ZATRAZENO_OD]: null,
+        [N.STORNO_VRIJEME_ZAHTJEVA]: null,
+      });
+    } catch (err) {
+      setStornoAlertMsg(`Greška pri odbijanju zahtjeva: ${err?.message || "Pokušajte ponovo."}`);
+      window.setTimeout(() => setStornoAlertMsg(""), 5000);
+    } finally {
+      setRejectingOrderId("");
+    }
+  };
+
   const handleStorno = () => {
     if (!stornoReason.trim()) {
       setStornoError("Razlog je obavezan!");
@@ -494,26 +599,73 @@ export default function Konobari() {
               </div>
               {group.orders.map((order) => {
             const isStorniran = order.obrisano === true;
+            const isStornoRequested = !isStorniran && order[N.STORNO_ZATRAZENO] === true;
+            const isHighlighted = highlightedOrderId === order.orderId;
             return (
-              <div key={order.orderId} style={{
-                background: "white",
-                border: "1px solid #e2eae6",
-                borderLeft: "4px solid #176B55",
-                borderRadius: 16,
-                padding: "15px 16px",
-                boxShadow: "0 3px 12px #0a2d230a",
-              }}>
+              <div
+                key={order.orderId}
+                ref={(el) => {
+                  if (el) receiptCardRefs.current.set(order.orderId, el);
+                  else receiptCardRefs.current.delete(order.orderId);
+                }}
+                style={{
+                  background: isStornoRequested ? "#FFFBEB" : "white",
+                  border: isHighlighted
+                    ? "2px solid #D97706"
+                    : isStornoRequested
+                      ? "1.5px solid #F59E0B"
+                      : "1px solid #e2eae6",
+                  borderLeft: isStornoRequested ? "5px solid #D97706" : "4px solid #176B55",
+                  borderRadius: 16,
+                  padding: "15px 16px",
+                  boxShadow: isHighlighted
+                    ? "0 0 0 4px rgba(245, 158, 11, 0.28), 0 8px 24px rgba(217, 119, 6, 0.2)"
+                    : isStornoRequested
+                      ? "0 4px 14px rgba(217, 119, 6, 0.14)"
+                      : "0 3px 12px #0a2d230a",
+                  transition: "box-shadow .25s ease, border-color .25s ease",
+                }}
+              >
                 {isStorniran && (
                   <div style={{ color: "#C62828", fontWeight: 800, fontSize: 12, marginBottom: 6, letterSpacing: ".05em" }}>● STORNIRAN</div>
+                )}
+                {isStornoRequested && (
+                  <div style={{
+                    display: "inline-block",
+                    marginBottom: 8,
+                    padding: "4px 10px",
+                    borderRadius: 6,
+                    background: "#FEF3C7",
+                    border: "2px dashed #D97706",
+                    color: "#B45309",
+                    fontWeight: 900,
+                    fontSize: 11,
+                    letterSpacing: ".08em",
+                  }}>
+                    STORNIRANJE ZATRAŽENO
+                  </div>
                 )}
                 <div style={{ fontWeight: 800, color: "#173C32", fontSize: 15 }}>{order.orderPersonName}</div>
                 <div style={{ fontSize: 13, color: "#47635a", whiteSpace: "pre-wrap", marginTop: 4 }}>{order.name}</div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10, flexWrap: "wrap", gap: 8 }}>
                   <div style={{ fontSize: 11, color: "#718078" }}>{order.status}</div>
-                    <div style={{ fontWeight: 850, fontSize: 17, color: "#176B55" }}>
+                    <div style={{ fontWeight: 850, fontSize: 17, color: isStorniran ? "#C62828" : isStornoRequested ? "#B45309" : "#176B55" }}>
                     {formatCurrency(order.totalPrice)}
                   </div>
                 </div>
+                {isStornoRequested && (
+                  <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 10, background: "#FEF3C7", border: "1px solid #FDE68A", color: "#92400E", fontSize: 12, lineHeight: 1.5 }}>
+                    {order[N.STORNO_RAZLOG_ZAHTJEVA] && (
+                      <div><b>Razlog zahtjeva:</b> {order[N.STORNO_RAZLOG_ZAHTJEVA]}</div>
+                    )}
+                    {order[N.STORNO_ZATRAZENO_OD] && (
+                      <div>Zatražio: {order[N.STORNO_ZATRAZENO_OD]}</div>
+                    )}
+                    {order[N.STORNO_VRIJEME_ZAHTJEVA] && (
+                      <div>Vrijeme: {order[N.STORNO_VRIJEME_ZAHTJEVA]}</div>
+                    )}
+                  </div>
+                )}
                 {isStorniran && order.razlogStorniranja && (
                   <div style={{ marginTop: 6, fontSize: 12, color: "#C62828", fontStyle: "italic" }}>
                     Razlog: {order.razlogStorniranja}
@@ -527,7 +679,39 @@ export default function Konobari() {
                 {isStorniran && order.stornirao && (
                   <div style={{ fontSize: 11, color: "#9F2D2D", marginTop: 2 }}>Stornirao: {order.stornirao}</div>
                 )}
-                {!isStorniran && isAdmin && (
+                {!isStorniran && isAdmin && isStornoRequested && (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                    <button
+                      onClick={() => {
+                        setStornoTarget(order);
+                        setStornoReason(order[N.STORNO_RAZLOG_ZAHTJEVA] || "");
+                        setStornoReturnStock(null);
+                        setStornoError("");
+                      }}
+                      style={{
+                        padding: "7px 14px",
+                        background: "#D97706", color: "white",
+                        border: "none", borderRadius: 8,
+                        fontWeight: 800, fontSize: 13, cursor: "pointer"
+                      }}
+                    >
+                      ✓ Odobri storniranje
+                    </button>
+                    <button
+                      disabled={rejectingOrderId === order.orderId}
+                      onClick={() => handleRejectStornoRequest(order)}
+                      style={{
+                        padding: "7px 14px",
+                        background: "white", color: "#64748b",
+                        border: "1px solid #cbd5e1", borderRadius: 8,
+                        fontWeight: 700, fontSize: 13, cursor: "pointer"
+                      }}
+                    >
+                      {rejectingOrderId === order.orderId ? "..." : "✕ Odbij"}
+                    </button>
+                  </div>
+                )}
+                {!isStorniran && isAdmin && !isStornoRequested && (
                   <button
                     onClick={() => { setStornoTarget(order); setStornoReason(""); setStornoReturnStock(null); setStornoError(""); }}
                     style={{
@@ -736,26 +920,49 @@ export default function Konobari() {
             ? <div style={{ background: "white", padding: 18, borderRadius: 14 }}>Učitavam podatke…</div>
             : earnings.length === 0
               ? <div style={{ background: "white", padding: 18, borderRadius: 14 }}>Nema završenih narudžbi od poslednjeg reseta.</div>
-              : earnings.map((waiter) => (
+              : earnings.map((waiter) => {
+                const hasPendingStorno = waiter.pendingStornoCount > 0;
+                return (
                 <article
                   key={waiter.userId}
                   onClick={() => openWaiter(waiter)}
                   style={{
-                    background: "white", border: "1px solid #e2eae6", borderRadius: 14,
+                    background: hasPendingStorno ? "#FFFBEB" : "white",
+                    border: hasPendingStorno ? "1.5px solid #F59E0B" : "1px solid #e2eae6",
+                    borderLeft: hasPendingStorno ? "5px solid #D97706" : "1px solid #e2eae6",
+                    borderRadius: 14,
                     padding: "15px 17px", display: "flex", justifyContent: "space-between",
-                    gap: 12, alignItems: "center", boxShadow: "0 5px 16px #173d3109",
+                    gap: 12, alignItems: "center",
+                    boxShadow: hasPendingStorno ? "0 5px 18px rgba(217, 119, 6, 0.14)" : "0 5px 16px #173d3109",
                     cursor: "pointer", transition: "box-shadow .15s",
                   }}
-                  onMouseEnter={e => e.currentTarget.style.boxShadow = "0 8px 24px #173d3118"}
-                  onMouseLeave={e => e.currentTarget.style.boxShadow = "0 5px 16px #173d3109"}
+                  onMouseEnter={e => e.currentTarget.style.boxShadow = hasPendingStorno ? "0 8px 24px rgba(217, 119, 6, 0.22)" : "0 8px 24px #173d3118"}
+                  onMouseLeave={e => e.currentTarget.style.boxShadow = hasPendingStorno ? "0 5px 18px rgba(217, 119, 6, 0.14)" : "0 5px 16px #173d3109"}
                 >
                   <div>
-                    <strong style={{ fontSize: 16 }}>{waiter.name}</strong>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <strong style={{ fontSize: 16 }}>{waiter.name}</strong>
+                      {hasPendingStorno && (
+                        <span style={{
+                          padding: "3px 8px",
+                          borderRadius: 999,
+                          background: "#FEF3C7",
+                          border: "1px solid #F59E0B",
+                          color: "#B45309",
+                          fontSize: 11,
+                          fontWeight: 800,
+                          whiteSpace: "nowrap",
+                        }}>
+                          Zatraženo storniranje ({waiter.pendingStornoCount})
+                        </span>
+                      )}
+                    </div>
                     <div style={{ fontSize: 12, color: "#718078", marginTop: 2 }}>Klikni za detalje →</div>
                   </div>
-                  <strong style={{ color: "#176b55", whiteSpace: "nowrap", fontSize: 17 }}>{formatMoney(waiter.total)}</strong>
+                  <strong style={{ color: hasPendingStorno ? "#B45309" : "#176b55", whiteSpace: "nowrap", fontSize: 17 }}>{formatMoney(waiter.total)}</strong>
                 </article>
-              ))
+                );
+              })
           }
         </section>
       </div>

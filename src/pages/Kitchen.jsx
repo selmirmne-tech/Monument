@@ -2115,6 +2115,7 @@ if (loadingOrderId !== null || deletingOrderId !== null) return;
   </span>
 </div>
 
+          {!selectedOrder.archived && canComplete && (
           <button
   onClick={() => {
     if (
@@ -2137,7 +2138,6 @@ if (loadingOrderId !== null || deletingOrderId !== null) return;
     background: "blue",
     color: "white",
     borderRadius: 10,
-    display: selectedOrder.archived ? "none" : "block",
     opacity:
       loadingOrderId === selectedOrder.orderId ? 0.7 : 1,
     cursor:
@@ -2171,7 +2171,9 @@ if (loadingOrderId !== null || deletingOrderId !== null) return;
     "Završi narudžbu"
   )}
 </button>
+          )}
 
+          {!selectedOrder.archived && canDelete && (
            <button
   onClick={() => {
     if (!canDelete) return;
@@ -2179,7 +2181,7 @@ if (loadingOrderId !== null || deletingOrderId !== null) return;
     vibrate();
     setShowDeleteConfirm(true);
   }}
-  disabled={!canDelete}
+  disabled={deletingOrderId === selectedOrder.orderId}
   style={{
     width: "100%",
     marginTop: 10,
@@ -2187,13 +2189,13 @@ if (loadingOrderId !== null || deletingOrderId !== null) return;
     background: "red",
     color: "white",
     borderRadius: 10,
-    display: selectedOrder.archived ? "none" : "block",
-    opacity: !canDelete ? 0.5 : 1,
-    cursor: !canDelete ? "not-allowed" : "pointer",
+    opacity: deletingOrderId === selectedOrder.orderId ? 0.7 : 1,
+    cursor: deletingOrderId === selectedOrder.orderId ? "wait" : "pointer",
   }}
 >
   Obriši narudžbu
 </button>
+          )}
 
             {showDeleteConfirm && !selectedOrder.archived && (
               <div style={{ marginTop: 10 }}>

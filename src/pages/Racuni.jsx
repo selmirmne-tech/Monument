@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { onValue, child } from "firebase/database";
-import { completeOrdersRestoran } from "../firebase/refs";
+import { onValue, child, update } from "firebase/database";
+import { completeOrdersRestoran, completeOrderRef } from "../firebase/refs";
+import * as N from "../firebase/nodes";
 import { useCurrency } from "../contexts/CurrencyContext";
+import { sendStornoRequestPush } from "../utils/kitchenNotifications";
 
 export default function Racuni() {
   const { formatCurrency } = useCurrency();
@@ -20,6 +22,85 @@ useEffect(() => {
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
 
   const [selectedOrder, setSelectedOrder] = useState(null);
+  const [showRequestForm, setShowRequestForm] = useState(false);
+  const [requestReason, setRequestReason] = useState("");
+  const [requestError, setRequestError] = useState("");
+  const [requestSubmitting, setRequestSubmitting] = useState(false);
+  const [toastMsg, setToastMsg] = useState("");
+
+  const formatCurrentDateTime = () => {
+    const now = new Date();
+    const p = (v) => String(v).padStart(2, "0");
+    return `${p(now.getDate())}-${p(now.getMonth() + 1)}-${now.getFullYear()} ${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`;
+  };
+
+  const openOrderDetails = (order) => {
+    setSelectedOrder(order);
+    setShowRequestForm(false);
+    setRequestReason("");
+    setRequestError("");
+  };
+
+  const handleRequestStorno = async () => {
+    if (!selectedOrder || requestSubmitting) return;
+    const trimmed = requestReason.trim();
+    if (!trimmed) {
+      setRequestError("Razlog storniranja je obavezan!");
+      return;
+    }
+
+    const currentUser = JSON.parse(localStorage.getItem("user") || "{}");
+    const uid = currentUser?.uid;
+    if (!uid) {
+      setRequestError("Korisnik nije prijavljen.");
+      return;
+    }
+
+    const waiterName = String(
+      currentUser?.ime || currentUser?.name || selectedOrder.orderPersonName || "Konobar"
+    ).trim();
+    const vrijeme = formatCurrentDateTime();
+
+    setRequestSubmitting(true);
+    setRequestError("");
+    try {
+      await update(completeOrderRef(uid, selectedOrder.id), {
+        [N.STORNO_ZATRAZENO]: true,
+        [N.STORNO_RAZLOG_ZAHTJEVA]: trimmed,
+        [N.STORNO_ZATRAZENO_OD]: waiterName,
+        [N.STORNO_VRIJEME_ZAHTJEVA]: vrijeme,
+      });
+
+      void sendStornoRequestPush({
+        waiterId: uid,
+        waiterName,
+        orderId: selectedOrder.id,
+        orderPersonName: selectedOrder.orderPersonName,
+        formattedTotal: formatCurrency(selectedOrder.totalPrice),
+        reason: trimmed,
+      });
+
+      setSelectedOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              [N.STORNO_ZATRAZENO]: true,
+              [N.STORNO_RAZLOG_ZAHTJEVA]: trimmed,
+              [N.STORNO_ZATRAZENO_OD]: waiterName,
+              [N.STORNO_VRIJEME_ZAHTJEVA]: vrijeme,
+            }
+          : null
+      );
+      setShowRequestForm(false);
+      setRequestReason("");
+      setToastMsg("Zahtjev za storniranje je poslat administratorima.");
+      window.setTimeout(() => setToastMsg(""), 3500);
+    } catch (err) {
+      setRequestError(`Greška prilikom slanja zahtjeva: ${err?.message || "Pokušajte ponovo."}`);
+    } finally {
+      setRequestSubmitting(false);
+    }
+  };
 
   const parseCompletedTime = (status) => {
     if (!status) return 0;
@@ -304,26 +385,47 @@ if (loading) {
               <span style={{ padding: "4px 9px", borderRadius: 999, background: "#e3eee9", color: "#36584b", fontSize: 11, fontWeight: 750, whiteSpace: "nowrap" }}>{group.orders.length} računa</span>
             </div>
             <div style={{ display: "grid", gap: 10 }}>
-              {group.orders.map(order => (
+              {group.orders.map(order => {
+                const isStorniran = order.obrisano === true;
+                const isStornoRequested = !isStorniran && order[N.STORNO_ZATRAZENO] === true;
+                return (
           <div
             key={order.id}
             onClick={() => {
-              setSelectedOrder(order);
+              openOrderDetails(order);
             }}
             style={{
-              background: "white",
+              background: isStornoRequested ? "#FFFBEB" : "white",
               borderRadius: 16,
               padding: "15px 16px",
-              boxShadow: "0 3px 12px rgba(15, 45, 35, 0.06)",
-              border: "1px solid #e2eae6",
-              borderLeft: "4px solid #176b55",
+              boxShadow: isStornoRequested
+                ? "0 4px 14px rgba(217, 119, 6, 0.14)"
+                : "0 3px 12px rgba(15, 45, 35, 0.06)",
+              border: isStornoRequested ? "1.5px solid #F59E0B" : "1px solid #e2eae6",
+              borderLeft: isStornoRequested ? "5px solid #D97706" : "4px solid #176b55",
               cursor: "pointer",
               transition: "transform .16s ease, box-shadow .16s ease"
             }}
           >
-            {order.obrisano && (
+            {isStorniran && (
               <div style={{ color: "#C62828", fontWeight: 800, fontSize: 12, marginBottom: 4, letterSpacing: ".05em" }}>
                 STORNIRAN
+              </div>
+            )}
+            {isStornoRequested && (
+              <div style={{
+                display: "inline-block",
+                marginBottom: 8,
+                padding: "4px 10px",
+                borderRadius: 6,
+                background: "#FEF3C7",
+                border: "2px dashed #D97706",
+                color: "#B45309",
+                fontWeight: 900,
+                fontSize: 11,
+                letterSpacing: ".08em",
+              }}>
+                STORNIRANJE ZATRAŽENO
               </div>
             )}
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
@@ -375,6 +477,13 @@ if (loading) {
               </div>
             )}
 
+            {isStornoRequested && (order[N.STORNO_RAZLOG_ZAHTJEVA] || order[N.STORNO_VRIJEME_ZAHTJEVA]) && (
+              <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 10, background: "#FEF3C7", border: "1px solid #FDE68A", color: "#92400E", fontSize: 12, lineHeight: 1.5 }}>
+                {order[N.STORNO_RAZLOG_ZAHTJEVA] && <div>Razlog zahtjeva: {order[N.STORNO_RAZLOG_ZAHTJEVA]}</div>}
+                {order[N.STORNO_VRIJEME_ZAHTJEVA] && <div>Zatraženo: {order[N.STORNO_VRIJEME_ZAHTJEVA]}</div>}
+              </div>
+            )}
+
             <div style={{
               display: "flex",
               justifyContent: "space-between",
@@ -384,12 +493,13 @@ if (loading) {
                 {order.status}
               </div>
 
-              <div style={{ fontWeight: "bold", color: order.obrisano ? "#C62828" : "inherit" }}>
+              <div style={{ fontWeight: "bold", color: isStorniran ? "#C62828" : isStornoRequested ? "#B45309" : "inherit" }}>
                 {formatCurrency(order.totalPrice)}
               </div>
             </div>
           </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         ))}
@@ -434,6 +544,18 @@ if (loading) {
     )}
     {selectedOrder.vrijemeStorniranja && (
       <div style={{ fontSize: 11, color: "#C62828", opacity: 0.7, marginTop: 2 }}>Stornirano: {selectedOrder.vrijemeStorniranja}</div>
+    )}
+  </div>
+)}
+
+{!selectedOrder.obrisano && selectedOrder[N.STORNO_ZATRAZENO] === true && (
+  <div style={{ background: "#FEF3C7", border: "1.5px solid #F59E0B", borderRadius: 10, padding: "10px 12px", marginBottom: 10 }}>
+    <div style={{ color: "#B45309", fontWeight: 900, fontSize: 13, letterSpacing: ".06em", marginBottom: 4 }}>STORNIRANJE ZATRAŽENO</div>
+    {selectedOrder[N.STORNO_RAZLOG_ZAHTJEVA] && (
+      <div style={{ fontSize: 13, color: "#92400E" }}>Razlog: {selectedOrder[N.STORNO_RAZLOG_ZAHTJEVA]}</div>
+    )}
+    {selectedOrder[N.STORNO_VRIJEME_ZAHTJEVA] && (
+      <div style={{ fontSize: 11, color: "#92400E", opacity: 0.8, marginTop: 2 }}>Zatraženo: {selectedOrder[N.STORNO_VRIJEME_ZAHTJEVA]}</div>
     )}
   </div>
 )}
@@ -491,7 +613,131 @@ if (loading) {
               {formatCurrency(selectedOrder.totalPrice)}
             </div>
 
+            {!selectedOrder.obrisano && selectedOrder[N.STORNO_ZATRAZENO] !== true && (
+              <div style={{ marginTop: 16, borderTop: "1px solid #e2eae6", paddingTop: 14 }}>
+                {!showRequestForm ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowRequestForm(true);
+                      setRequestReason("");
+                      setRequestError("");
+                    }}
+                    style={{
+                      width: "100%",
+                      padding: "12px 16px",
+                      borderRadius: 12,
+                      border: "1.5px solid #F59E0B",
+                      background: "#FFFBEB",
+                      color: "#B45309",
+                      fontWeight: 800,
+                      fontSize: 14,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Zatraži storniranje
+                  </button>
+                ) : (
+                  <div style={{ background: "#FFFBEB", border: "1.5px solid #F59E0B", borderRadius: 12, padding: 14 }}>
+                    <label style={{ display: "block", fontSize: 13, fontWeight: 800, color: "#92400E", marginBottom: 6 }}>
+                      Razlog storniranja *
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={requestReason}
+                      onChange={(e) => {
+                        setRequestReason(e.target.value);
+                        if (requestError) setRequestError("");
+                      }}
+                      placeholder="Unesite razlog zašto tražite storniranje…"
+                      disabled={requestSubmitting}
+                      style={{
+                        width: "100%",
+                        padding: "10px 12px",
+                        borderRadius: 10,
+                        border: "1px solid #F59E0B",
+                        background: "white",
+                        fontSize: 14,
+                        resize: "vertical",
+                        boxSizing: "border-box",
+                        fontFamily: "inherit",
+                      }}
+                    />
+                    {requestError && (
+                      <div style={{ color: "#C62828", fontSize: 12, marginTop: 6, fontWeight: 700 }}>
+                        {requestError}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
+                      <button
+                        type="button"
+                        disabled={requestSubmitting}
+                        onClick={() => {
+                          setShowRequestForm(false);
+                          setRequestError("");
+                        }}
+                        style={{
+                          flex: 1,
+                          padding: "10px 0",
+                          borderRadius: 10,
+                          border: "1px solid #d6dde2",
+                          background: "white",
+                          fontWeight: 700,
+                          fontSize: 13,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Odustani
+                      </button>
+                      <button
+                        type="button"
+                        disabled={requestSubmitting}
+                        onClick={handleRequestStorno}
+                        style={{
+                          flex: 1,
+                          padding: "10px 0",
+                          borderRadius: 10,
+                          border: "none",
+                          background: "#D97706",
+                          color: "white",
+                          fontWeight: 800,
+                          fontSize: 13,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {requestSubmitting ? "Slanje..." : "Pošalji zahtjev"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
           </div>
+        </div>
+      )}
+
+      {toastMsg && (
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            bottom: 24,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 1900,
+            background: "#173c32",
+            color: "white",
+            padding: "12px 20px",
+            borderRadius: 12,
+            boxShadow: "0 10px 28px rgba(0,0,0,0.28)",
+            fontSize: 13,
+            fontWeight: 700,
+            maxWidth: "90vw",
+            textAlign: "center",
+          }}
+        >
+          {toastMsg}
         </div>
       )}
 

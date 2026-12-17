@@ -25,6 +25,16 @@ export const isNewOrderTitle = (title) => {
   );
 };
 
+export const isStornoRequestTitle = (title) => {
+  if (!title) return false;
+  const lower = String(title).trim().toLowerCase();
+  return (
+    lower.includes("zatražio storn") ||
+    lower.includes("zatrazio storn") ||
+    lower.includes("zahtjev za storn")
+  );
+};
+
 export const getDepartmentItemsBody = (order, department) => {
   if (!order?.name) return "";
   const names = String(order.name).split(/\r?\n/);
@@ -213,6 +223,7 @@ export const showSingleWebNotification = async ({
   title,
   body,
   url = "/kitchen",
+  tag = "restaurant-order",
 }) => {
   try {
     if (
@@ -232,7 +243,7 @@ export const showSingleWebNotification = async ({
           || await navigator.serviceWorker.ready;
         if (reg && typeof reg.showNotification === "function") {
           try {
-            const existing = await reg.getNotifications();
+            const existing = await reg.getNotifications({ tag });
             existing.forEach((n) => n.close());
           } catch { }
           await reg.showNotification(safeTitle, {
@@ -240,7 +251,7 @@ export const showSingleWebNotification = async ({
             icon: "/icon-192.png",
             badge: "/badge.png",
             vibrate: [0, 400, 200, 400],
-            tag: "restaurant-order",
+            tag,
             renotify: true,
             data: { url },
           });
@@ -254,12 +265,17 @@ export const showSingleWebNotification = async ({
     const notif = new Notification(safeTitle, {
       body: safeBody,
       icon: "/icon-192.png",
-      tag: "restaurant-order",
+      tag,
       renotify: true,
     });
     notif.onclick = () => {
       try {
         window.focus();
+        if (url) {
+          window.dispatchEvent(
+            new CustomEvent("app-navigate-url", { detail: { url } })
+          );
+        }
       } catch { }
       notif.close();
     };
@@ -333,5 +349,58 @@ export const sendNewOrderPush = async (orderData) => {
     await Promise.allSettled(requests);
   } catch (err) {
     console.warn("NEW_ORDER_PUSH_ERROR", err);
+  }
+};
+
+export const sendStornoRequestPush = async ({
+  waiterId,
+  waiterName,
+  orderId,
+  orderPersonName,
+  formattedTotal,
+  reason,
+}) => {
+  try {
+    if (!orderId) return;
+    const usersSnap = await get(usersRestoran());
+    if (!usersSnap.exists()) return;
+
+    const safeWaiterName = String(waiterName || orderPersonName || "Konobar").trim();
+    const title = `${safeWaiterName} je zatražio storniranje`;
+    const bodyParts = [];
+    if (formattedTotal) bodyParts.push(formattedTotal);
+    if (reason) bodyParts.push(`Razlog: ${String(reason).trim()}`);
+    const body = bodyParts.join(" — ") || "Kliknite za pregled zahtjeva za storniranje.";
+
+    const sentTokens = new Set();
+    const requests = [];
+
+    usersSnap.forEach((userSnap) => {
+      const val = userSnap.val() || {};
+      const titula = val.titula;
+      const token = typeof val.fcmToken === "string" ? val.fcmToken.trim() : "";
+      if (!token || titula !== "Administrator" || sentTokens.has(token)) return;
+      sentTokens.add(token);
+
+      requests.push(
+        fetch(FCM_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            token,
+            title,
+            body,
+            type: "storno_request",
+            orderId: String(orderId),
+            userId: String(waiterId || ""),
+            waiterName: safeWaiterName,
+          }),
+        }).catch(() => {})
+      );
+    });
+
+    await Promise.allSettled(requests);
+  } catch (err) {
+    console.warn("STORNO_REQUEST_PUSH_ERROR", err);
   }
 };

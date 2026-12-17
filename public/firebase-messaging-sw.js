@@ -44,6 +44,26 @@ const isNewOrderTitle = (title) => {
   );
 };
 
+const isStornoRequestTitle = (title) => {
+  if (!title) return false;
+  const lower = String(title).trim().toLowerCase();
+  return (
+    lower.includes("zatražio storn") ||
+    lower.includes("zatrazio storn") ||
+    lower.includes("zahtjev za storn")
+  );
+};
+
+const buildStornoUrl = (data) => {
+  const waiterId = String(data?.userId || "").trim();
+  const orderId = String(data?.orderId || "").trim();
+  const params = new URLSearchParams();
+  if (waiterId) params.set("waiter", waiterId);
+  if (orderId) params.set("orderId", orderId);
+  if (!waiterId && !orderId) params.set("stornoRequest", "1");
+  return `/konobari?${params.toString()}`;
+};
+
 // =====================================================
 // BACKGROUND PUSH
 // =====================================================
@@ -68,6 +88,18 @@ messaging.onBackgroundMessage((payload) => {
     payload?.data?.type === "new_order" ||
     isNewOrderTitle(title);
 
+  const isStornoRequest =
+    payload?.data?.type === "storno_request" ||
+    isStornoRequestTitle(title);
+
+  const targetUrl = isNewOrder
+    ? "/kitchen"
+    : isStornoRequest
+      ? buildStornoUrl(payload?.data)
+      : "/Racuni";
+
+  const tag = isStornoRequest ? "storno-request" : "restaurant-order";
+
   return self.clients
     .matchAll({
       type: "window",
@@ -87,7 +119,7 @@ messaging.onBackgroundMessage((payload) => {
       }
 
       try {
-        const existing = await self.registration.getNotifications();
+        const existing = await self.registration.getNotifications({ tag });
         existing.forEach((n) => n.close());
       } catch (_) {}
 
@@ -97,10 +129,10 @@ messaging.onBackgroundMessage((payload) => {
         badge: "/badge.png",
         vibrate: [0, 400, 200, 400],
         requireInteraction: true,
-        tag: "restaurant-order",
+        tag,
         renotify: true,
         data: {
-          url: isNewOrder ? "/kitchen" : "/Racuni",
+          url: targetUrl,
         },
       });
     });
@@ -124,13 +156,22 @@ self.addEventListener(
           type: "window",
           includeUncontrolled: true,
         })
-        .then((windowClients) => {
+        .then(async (windowClients) => {
           for (const client of windowClients) {
             if (
               client.url.includes(urlToOpen) &&
               "focus" in client
             ) {
               return client.focus();
+            }
+          }
+
+          for (const client of windowClients) {
+            if (client.url.startsWith(self.location.origin) && "navigate" in client) {
+              const navigated = await client.navigate(urlToOpen);
+              if (navigated && "focus" in navigated) {
+                return navigated.focus();
+              }
             }
           }
 
