@@ -1157,21 +1157,10 @@ pb-40
     >{option.label}</button>)}
   </div>}
 
-  <div className="flex justify-end px-1 pb-2">
-    <button
-      type="button"
-      onClick={() => { incrementVoiceUsage(); startVoiceRecognition(); }}
-      className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-bold transition ${voiceListening ? "border-red-400 bg-red-500 text-white shadow-lg shadow-red-950/40" : "border-orange-500/50 bg-neutral-900 text-orange-300 hover:bg-orange-500/10"}`}
-      aria-label="Glasovna narudžba"
-    >
-      <Mic size={18} aria-hidden="true" />
-      Glasovna narudžba
-    </button>
-  </div>
-
+  <div className="flex min-w-0 items-center gap-2">
 <div
 ref={categoryRef}
-className="flex gap-3 overflow-x-auto"
+className="flex min-w-0 flex-1 gap-3 overflow-x-auto"
 >
 
       {
@@ -1220,6 +1209,16 @@ className="flex gap-3 overflow-x-auto"
 
 
       </div>
+    <button
+      type="button"
+      onClick={() => { incrementVoiceUsage(); startVoiceRecognition(); }}
+      className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border p-0 transition ${voiceListening ? "border-red-400 bg-red-500 text-white shadow-lg shadow-red-950/40" : "border-orange-500/50 bg-neutral-900 text-orange-300 hover:bg-orange-500/10"}`}
+      aria-label="Glasovna narudžba"
+      title="Glasovna narudžba"
+    >
+      <Mic size={18} aria-hidden="true" />
+    </button>
+  </div>
       </div>}
 	  
 	  
